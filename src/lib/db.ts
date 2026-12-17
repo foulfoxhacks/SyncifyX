@@ -20,7 +20,8 @@ function getPool(): Pool {
       process.env.DATABASE_SSL === "false"
         ? false
         : {
-            rejectUnauthorized: false
+            // "no-verify" accepts any certificate; use it only on a trusted network.
+            rejectUnauthorized: process.env.DATABASE_SSL !== "no-verify"
           }
   });
 
