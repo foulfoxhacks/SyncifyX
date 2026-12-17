@@ -1,15 +1,17 @@
 import { Pool, type PoolClient } from "pg";
 import type { MatchStatus, SpotifyCandidate, YouTubeItem } from "./types";
 
-const connectionString = process.env.DATABASE_URL;
+// Connects on first use, so the app can be built without a database.
+function getPool(): Pool {
+  if (globalThis.__syncifyxPgPool) return globalThis.__syncifyxPgPool;
 
-if (!connectionString) {
-  throw new Error("Missing DATABASE_URL. Add a Postgres connection string to .env.local.");
-}
+  const connectionString = process.env.DATABASE_URL;
 
-const pool =
-  globalThis.__syncifyxPgPool ??
-  new Pool({
+  if (!connectionString) {
+    throw new Error("Missing DATABASE_URL. Add a Postgres connection string to .env.local.");
+  }
+
+  globalThis.__syncifyxPgPool = new Pool({
     connectionString,
     connectionTimeoutMillis: Number(process.env.DATABASE_CONNECT_TIMEOUT_MS ?? 8000),
     idleTimeoutMillis: 10_000,
@@ -22,7 +24,8 @@ const pool =
           }
   });
 
-globalThis.__syncifyxPgPool = pool;
+  return globalThis.__syncifyxPgPool;
+}
 
 let migrationPromise: Promise<void> | null = null;
 
@@ -68,7 +71,7 @@ declare global {
 }
 
 export async function ensureSchema() {
-  migrationPromise ??= pool.query(`
+  migrationPromise ??= getPool().query(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -141,14 +144,14 @@ export async function ensureSchema() {
 
 export async function ensureUser(userId: string) {
   await ensureSchema();
-  await pool.query("INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [
+  await getPool().query("INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [
     userId
   ]);
 }
 
 export async function upsertToken(token: OAuthToken) {
   await ensureSchema();
-  await pool.query(
+  await getPool().query(
     `INSERT INTO oauth_tokens
       (user_id, provider, access_token, refresh_token, expires_at, scope, token_type)
      VALUES
@@ -173,7 +176,7 @@ export async function upsertToken(token: OAuthToken) {
 
 export async function getToken(userId: string, provider: "google" | "spotify") {
   await ensureSchema();
-  const result = await pool.query(
+  const result = await getPool().query(
     `SELECT
       user_id AS "userId",
       provider,
@@ -196,7 +199,7 @@ export async function getConnectionStatus(userId: string) {
     getToken(userId, "google"),
     getToken(userId, "spotify")
   ]);
-  const counts = await pool.query(
+  const counts = await getPool().query(
     `SELECT
       COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE match_status = 'matched')::int AS matched,
@@ -258,7 +261,7 @@ export async function upsertYouTubeItems(userId: string, items: YouTubeItem[]) {
 
 export async function listYouTubeItems(userId: string) {
   await ensureSchema();
-  const result = await pool.query(
+  const result = await getPool().query(
     `SELECT
       user_id AS userid,
       video_id AS videoid,
@@ -283,7 +286,7 @@ export async function listYouTubeItems(userId: string) {
 
 export async function countYouTubeItemsForMatching(userId: string) {
   await ensureSchema();
-  const result = await pool.query<{ total: number }>(
+  const result = await getPool().query<{ total: number }>(
     `SELECT COUNT(*)::int AS total
      FROM youtube_items item
      WHERE item.user_id = $1
@@ -302,7 +305,7 @@ export async function countYouTubeItemsForMatching(userId: string) {
 
 export async function listYouTubeItemsForMatching(userId: string, limit: number) {
   await ensureSchema();
-  const result = await pool.query<YouTubeItemRow>(
+  const result = await getPool().query<YouTubeItemRow>(
     `SELECT
       item.user_id AS userid,
       item.video_id AS videoid,
@@ -394,7 +397,7 @@ export async function listReviewItems(userId: string, status?: MatchStatus | "al
 
   if (status && status !== "all") params.push(status);
 
-  const rows = await pool.query<YouTubeItemRow>(
+  const rows = await getPool().query<YouTubeItemRow>(
     `SELECT
       user_id AS userid,
       video_id AS videoid,
@@ -417,7 +420,7 @@ export async function listReviewItems(userId: string, status?: MatchStatus | "al
   if (rows.rows.length === 0) return [];
 
   const videoIds = rows.rows.map((row) => row.videoid);
-  const matches = await pool.query<SpotifyMatchRow>(
+  const matches = await getPool().query<SpotifyMatchRow>(
     `SELECT
         youtube_video_id AS youtubevideoid,
         spotify_track_id AS spotifytrackid,
@@ -481,7 +484,7 @@ export async function acceptMatch(
 
 export async function getAcceptedSpotifyUris(userId: string) {
   await ensureSchema();
-  const rows = await pool.query<{ spotifytrackid: string }>(
+  const rows = await getPool().query<{ spotifytrackid: string }>(
     `SELECT spotify_track_id AS spotifytrackid
      FROM spotify_matches
      WHERE user_id = $1 AND accepted = TRUE
@@ -500,7 +503,7 @@ export async function recordImport(
   trackCount: number
 ) {
   await ensureSchema();
-  await pool.query(
+  await getPool().query(
     `INSERT INTO imports (user_id, spotify_playlist_id, playlist_name, track_count)
      VALUES ($1, $2, $3, $4)`,
     [userId, spotifyPlaylistId, playlistName, trackCount]
@@ -509,7 +512,7 @@ export async function recordImport(
 
 async function withTransaction<T>(callback: (client: PoolClient) => Promise<T>) {
   await ensureSchema();
-  const client = await pool.connect();
+  const client = await getPool().connect();
 
   try {
     await client.query("BEGIN");
